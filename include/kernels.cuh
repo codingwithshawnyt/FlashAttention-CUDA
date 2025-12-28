@@ -1,26 +1,29 @@
 #pragma once
 
 #include <cuda_runtime.h>
+#include <cuda_fp16.h>
 
-// Dimensions:
-// B: Batch size
-// N: Sequence length
-// d: Head dimension (embedding size)
+namespace flash_attn {
 
-// Host function to call the FlashAttention kernel
-void launch_flash_attention(
-    const float* Q, 
-    const float* K, 
-    const float* V, 
-    float* O, 
-    int B, int N, int d
+/**
+ * @brief Launches the FlashAttention Forward Pass Kernel.
+ * 
+ * @param Q Pointer to Query matrix [B, N, d] (Row Major)
+ * @param K Pointer to Key matrix   [B, N, d] (Row Major)
+ * @param V Pointer to Value matrix [B, N, d] (Row Major)
+ * @param O Pointer to Output matrix [B, N, d] (Row Major)
+ * @param B Batch size
+ * @param N Sequence length
+ * @param d Head dimension
+ * @param is_fp16 Whether input/output pointers are half precision (casted to void*)
+ */
+void launch_flash_fwd(
+    const void* Q, 
+    const void* K, 
+    const void* V, 
+    void* O, 
+    int B, int N, int d,
+    bool is_fp16 = false
 );
 
-// Host function to call a naive attention kernel (for verification)
-void launch_naive_attention(
-    const float* Q, 
-    const float* K, 
-    const float* V, 
-    float* O, 
-    int B, int N, int d
-);
+} // namespace flash_attn

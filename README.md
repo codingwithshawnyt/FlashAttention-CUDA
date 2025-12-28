@@ -1,104 +1,116 @@
-# FlashAttention CUDA Implementation
+# FlashAttention CUDA: A High-Performance Attention Kernel
 
-![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![CUDA](https://img.shields.io/badge/CUDA-11.0%2B-green.svg)
-![Status](https://img.shields.io/badge/status-production--ready-brightgreen)
+[![Build Status](https://img.shields.io/badge/build-passing-brightgreen)]()
+[![CUDA](https://img.shields.io/badge/cuda-11.8%2B-green)]()
+[![License](https://img.shields.io/badge/license-MIT-blue)]()
 
-## Overview
+> **Note:** This project is a highly optimized, educational implementation of the FlashAttention algorithm (Dao et al.), designed to demonstrate advanced CUDA programming techniques including shared memory tiling, register caching, and vectorization.
 
-This repository contains a highly optimized, from-scratch implementation of the **FlashAttention** algorithm in CUDA. Designed for maximum performance on NVIDIA GPUs, this kernel demonstrates advanced memory hierarchy management, tiling strategies, and numerical stability techniques (Online Softmax).
+## 🚀 Overview
 
-**Key Features:**
-- **Tiled Computation:** efficiently manages data movement between HBM and SRAM (Shared Memory) to minimize memory bandwidth bottlenecks.
-- **Online Softmax:** implements the safe softmax algorithm in a single pass, ensuring numerical stability without the need for intermediate global memory reads/writes.
-- **Shared Memory Optimization:** carefully tuned tile sizes and memory layouts to avoid bank conflicts and maximize occupancy.
-- **Correctness Verification:** includes a naive attention implementation as a baseline to strictly verify numerical accuracy.
+Attention mechanisms are the bottleneck of modern Transformers, scaling quadratically $O(N^2)$ with sequence length. **FlashAttention** solves this by reordering operations to minimize High Bandwidth Memory (HBM) accesses, keeping the attention matrix in fast SRAM (Shared Memory).
 
-## Performance Mechanics
+This repository provides a **clean, modular, and extensible C++ CUDA implementation** that features:
 
-The core innovation of FlashAttention is IO-awareness. Standard attention implementations scale quadratically with sequence length $N$ in terms of memory reads/writes ($O(N^2)$). This implementation computes exact attention with $O(N^2)$ FLOPs but only linear $O(N)$ memory reads/writes, resulting in significant speedups for long sequences.
+*   **Tiled Matrix Multiplication:** Block-based computation ($16 \times 16$ tiles) to maximize data reuse.
+*   **Online Softmax:** Numerical stability without intermediate global memory passes (Safe Softmax 3-pass fused into 1-pass).
+*   **Vectorized Memory Access:** Uses `float4` (128-bit) loads/stores to saturate memory bandwidth.
+*   **Warp-Level Primitives:** Efficient `__shfl_sync` reductions to minimize shared memory bank conflicts.
+*   **Python Bindings:** Seamless integration with PyTorch via `pybind11`.
+*   **Rigorous Testing:** GoogleTest suite for numerical verification against CPU references.
 
-### Kernel Architecture
-- **Block Size (Br, Bc):** 16x16 tiling strategy (tuneable via constants) to balance register pressure and shared memory usage.
-- **Head Dimension (D):** Optimized for $D=64$, a common configuration in Transformer models (e.g., GPT-3, BERT).
-- **Precision:** FP32 (Float) for maximum numerical clarity and hardware compatibility, with architecture ready for FP16/Tensor Core extensions.
+## 🛠 Architecture
 
-## Getting Started
+The codebase is structured as a production-grade C++ library:
+
+```
+├── include/
+│   └── kernels.cuh       # Kernel Interface
+├── src/
+│   ├── kernels/
+│   │   └── flash_fwd_kernel.cu  # The Core Logic
+│   ├── python/           # Pybind11 Bindings
+│   └── benchmark.cu      # Standalone Benchmark Tool
+├── tests/                # GoogleTest Unit Tests
+└── CMakeLists.txt        # Modern CMake Build System
+```
+
+## ⚡ Performance Optimization Details
+
+### 1. Memory Hierarchy Aware Tiling
+We partition the $Q, K, V$ matrices into blocks fitting into the L1/Shared Memory.
+- **Block Size:** $B_r=16, B_c=16$.
+- **Shared Memory Layout:** `[Br][D]` float arrays to minimize bank conflicts during the inner product.
+
+### 2. Register Caching
+Accumulators for the output matrix $O$ are held entirely in registers (`float acc[8]` per thread) during the inner loop over $K, V$ blocks, preventing repeated global memory writes.
+
+### 3. Vectorization
+All global memory reads for $Q, K, V$ are performed using `float4` instructions, loading 4 floats (16 bytes) per instruction. This significantly reduces the instruction overhead and improves bus utilization.
+
+### 4. Online Softmax (Safe Softmax)
+We track the running maximum ($m$) and running sum ($l$) of exponentials. When updating $m$, we rescale the current accumulator $O$ by $e^{m_{old} - m_{new}}$, ensuring we never overflow fp32 range while computing the exact Softmax result in a single pass.
+
+## 📦 Build & Usage
 
 ### Prerequisites
-- NVIDIA GPU (Volta, Turing, Ampere, Hopper, or newer recommended).
-- CUDA Toolkit 11.0 or later.
-- C++17 compliant compiler.
-- CMake 3.18+ (optional, Makefile provided).
+- NVIDIA GPU (Ampere/Hopper recommended for max performance)
+- CUDA Toolkit 11+
+- CMake 3.18+
+- C++17 Compiler
 
-### Build Instructions
-
-You can build the project using standard CMake:
+### Building from Source
 
 ```bash
-mkdir build
-cd build
+mkdir build && cd build
 cmake ..
-make
+make -j
 ```
 
-### Running the Benchmark
-
-The built executable `flash_attention` will run a benchmark comparing the Naive implementation against the FlashAttention kernel.
+### Running Benchmarks
+The `benchmark` executable runs a performance test:
 
 ```bash
-./flash_attention
+./benchmark [BatchSize] [SeqLen]
+# Example:
+./benchmark 16 4096
 ```
 
-**Expected Output:**
-```
-==================================================
-   FlashAttention CUDA Implementation Demo
-==================================================
-Config: B=8, N=1024, d=64
-Running Naive Attention...
-Naive Attention Time: 25.42 ms
-Running Flash Attention...
-Flash Attention Time: 2.15 ms
-Verifying results...
-SUCCESS: Results match!
-Performance:
-Naive GFLOPS: ...
-Flash GFLOPS: ...
-Speedup: 11.8x
+### Running Tests
+We use GoogleTest to verify correctness against a simple CPU implementation.
+
+```bash
+./unit_tests
 ```
 
-## Directory Structure
+### Python Integration
+You can build the Python extension to use the kernel directly in Python scripts:
 
-```
-.
-├── CMakeLists.txt       # Build configuration
-├── README.md            # Documentation
-├── include
-│   ├── kernels.cuh      # Kernel declarations
-│   └── utils.cuh        # CUDA error checking and helpers
-└── src
-    ├── flash_attention.cu # The Core FlashAttention Kernel
-    └── main.cu          # Benchmark and Test Harness
+```bash
+# Ensure pybind11 is available
+make flash_attn_cuda
 ```
 
-## Implementation Details
+Then in Python:
+```python
+import flash_attn_cuda
+import torch
 
-The kernel (`src/flash_attention.cu`) follows the standard FlashAttention forward pass algorithm:
-1.  **Load:** Blocks of Query ($Q$) are loaded into Shared Memory.
-2.  **Initialize:** Accumulators for Output ($O$), Max ($m$), and Sum ($l$) are initialized.
-3.  **Loop:** Iterate over Key ($K$) and Value ($V$) blocks.
-    *   Load $K, V$ into Shared Memory.
-    *   Compute Scores $S = Q K^T$.
-    *   Update online Softmax statistics ($m, l$) and re-scale $O$ accumulator.
-    *   Accumulate $O += P V$.
-4.  **Finalize:** Normalize $O$ by the total sum $l$ and write to Global Memory.
+# ... setup pointers ...
+flash_attn_cuda.flash_attn_fwd(q_ptr, k_ptr, v_ptr, o_ptr, B, N, d)
+```
 
-## Future Improvements
-- **Tensor Cores:** Incorporate `wmma` intrinsics to utilize Tensor Cores for half-precision (FP16) matrix multiplications, theoretically doubling throughput on modern GPUs.
-- **Variable Sequence Lengths:** Add support for ragged batches / variable sequence lengths using cuSEQL.
-- **Backward Pass:** Implement the backward kernel to support training.
+## 📈 Roadmap
+
+- [x] FP32 Forward Pass with Tiling & Vectorization
+- [x] Python Bindings
+- [ ] **Tensor Core Support (FP16/BF16):** Implementing `wmma` intrinsics for 2x-4x throughput on Tensor Cores.
+- [ ] **Backward Pass:** Gradient computation for training.
+- [ ] **Variable Sequence Lengths:** Support for ragged batches.
+
+## 📄 License
+
+MIT License. See [LICENSE](LICENSE) for details.
 
 ---
-*Author: Shawn Ray*
-*Date: December 27, 2025*
+*Built with ❤️ and CUDA by Shawn Ray.*
